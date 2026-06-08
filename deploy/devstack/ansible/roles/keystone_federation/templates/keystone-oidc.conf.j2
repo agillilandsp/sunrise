@@ -1,0 +1,21 @@
+# mod_auth_openidc config for Keystone federation (OAuth bearer mode).
+#
+# Sunrise drives the OIDC dance itself and presents the Keycloak access token
+# as `Authorization: Bearer` to the federation endpoint, so we validate it as
+# an OAuth 2.0 resource server (AuthType oauth20) rather than the interactive
+# openid-connect redirect flow.
+
+OIDCClaimPrefix "OIDC-"
+OIDCCryptoPassphrase "{{ oidc_crypto_passphrase }}"
+# Validate bearer tokens against Keycloak's JWKS. The upstream mod_auth_openidc
+# (>= 2.4.19) accepts an http JWKS URI, so this works against the local Keycloak
+# without TLS. (Ubuntu's 2.4.11 both rejects http here AND segfaults on the
+# cert-file fallback, which is why group_vars installs the upstream build.)
+OIDCOAuthVerifyJwksUri http://{{ vm_ip }}:{{ keycloak_port }}/realms/{{ realm }}/protocol/openid-connect/certs
+OIDCOAuthRemoteUserClaim preferred_username
+
+# DevStack serves Keystone under the /identity prefix.
+<LocationMatch "/identity/v3/OS-FEDERATION/identity_providers/[^/]+/protocols/openid/auth">
+    AuthType oauth20
+    Require valid-user
+</LocationMatch>

@@ -1,0 +1,119 @@
+---
+- name: Clone DevStack
+  become: true
+  become_user: stack
+  ansible.builtin.git:
+    repo: https://opendev.org/openstack/devstack
+    dest: /opt/stack/devstack
+    version: "{{ devstack_branch }}"
+    update: false
+
+- name: Template local.conf
+  ansible.builtin.template:
+    src: local.conf.j2
+    dest: /opt/stack/devstack/local.conf
+    owner: stack
+    group: stack
+    mode: "0644"
+
+# devstack-plugin-ceph (all branches, incl. master) hardcodes the obsolete
+# `ceph orch apply rgw default default default default` positional syntax, which
+# current cephadm (squid 19.2.4 / tentacle) rejects, failing the RGW deploy. We
+# clone the plugin, patch the command, and commit it so DevStack (which fetches
+# the ref and checks out FETCH_HEAD) picks up the fix via file://.
+- name: Clone devstack-plugin-ceph for local patching
+  become: true
+  become_user: stack
+  ansible.builtin.git:
+    repo: https://opendev.org/openstack/devstack-plugin-ceph
+    dest: "{{ ceph_plugin_src }}"
+    version: "{{ devstack_branch }}"
+    update: false
+
+- name: Patch the RGW orch apply command (drop rejected positional realm/zone args)
+  become: true
+  become_user: stack
+  ansible.builtin.replace:
+    path: "{{ ceph_plugin_src }}/devstack/lib/cephadm"
+    regexp: 'ceph orch apply rgw default default default default'
+    replace: 'ceph orch apply rgw default'
+  register: ceph_rgw_patch
+
+- name: Commit the plugin patch so DevStack checks it out
+  become: true
+  become_user: stack
+  ansible.builtin.shell: |
+    cd {{ ceph_plugin_src }}
+    git config user.email devstack@local
+    git config user.name devstack-local
+    git add -A
+    git commit -m 'local: fix ceph orch apply rgw syntax for modern cephadm' || true
+  args:
+    executable: /bin/bash
+  changed_when: ceph_rgw_patch.changed
+
+- name: Install the detached stack.sh runner
+  ansible.builtin.copy:
+    src: run-stack.sh
+    dest: /opt/stack/run-stack.sh
+    owner: stack
+    group: stack
+    mode: "0755"
+
+# Launch stack.sh fully detached (setsid + nohup) so an OVN-induced SSH drop can
+# neither kill it nor deadlock its async children. Completion is signalled by the
+# /opt/stack/.devstack_rc sentinel written by the wrapper, which makes this step
+# idempotent and resumable: re-running `vagrant provision` will not relaunch a run
+# that is already in progress or finished.
+- name: Launch stack.sh detached (idempotent, SSH-drop safe)
+  become: true
+  become_user: stack
+  ansible.builtin.shell: |
+    if [ -f /opt/stack/.devstack_installed ]; then echo "already-installed"; exit 0; fi
+    if [ -f /opt/stack/.devstack_rc ]; then echo "already-finished"; exit 0; fi
+    if [ -f /opt/stack/.devstack_pid ] && kill -0 "$(cat /opt/stack/.devstack_pid)" 2>/dev/null; then
+      echo "already-running"; exit 0
+    fi
+    mkdir -p /opt/stack/logs
+    setsid nohup /opt/stack/run-stack.sh </dev/null >/opt/stack/logs/stack.boot.log 2>&1 &
+    echo "launched"
+  args:
+    executable: /bin/bash
+  register: ds_launch
+  changed_when: "'launched' in ds_launch.stdout"
+
+- name: Wait for stack.sh to finish (polls the rc sentinel; ~75 min cap)
+  ansible.builtin.stat:
+    path: /opt/stack/.devstack_rc
+  register: ds_rc_file
+  until: ds_rc_file.stat.exists
+  retries: 150
+  delay: 30
+
+- name: Read stack.sh exit code
+  ansible.builtin.slurp:
+    src: /opt/stack/.devstack_rc
+  register: ds_rc_raw
+
+- name: Capture stack.sh log tail on failure
+  ansible.builtin.command: tail -n 80 /opt/stack/logs/stack.sh.log
+  register: ds_log
+  when: (ds_rc_raw.content | b64decode | trim) != "0"
+  changed_when: false
+  failed_when: false
+
+- name: Fail if stack.sh did not succeed
+  ansible.builtin.fail:
+    msg: |
+      stack.sh failed (exit code {{ ds_rc_raw.content | b64decode | trim }}).
+      Last 80 log lines:
+      {{ ds_log.stdout | default('(no log captured)') }}
+  when: (ds_rc_raw.content | b64decode | trim) != "0"
+
+- name: Mark DevStack as installed
+  ansible.builtin.file:
+    path: /opt/stack/.devstack_installed
+    state: touch
+    owner: stack
+    group: stack
+    mode: "0644"

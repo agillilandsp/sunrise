@@ -1,0 +1,46 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+#
+# Local Sunrise dev backend: single-VM DevStack + Keycloak + Ceph RGW/STS,
+# configured entirely by the Ansible roles under ./ansible.
+#
+# Requirements on the (Intel) Mac host: VirtualBox + Vagrant.
+# Optional: `vagrant plugin install vagrant-disksize` to grow the root disk.
+
+require "yaml"
+
+vars = YAML.load_file(File.join(__dir__, "ansible", "group_vars", "all.yml"))
+
+Vagrant.configure("2") do |config|
+  config.vm.box = vars["ubuntu_box"]
+  config.vm.hostname = "sunrise-devstack"
+
+  # Host-only network: the VM IP is directly reachable from the Mac, and is
+  # used as the single hostname for Keystone, RGW, and the Keycloak issuer.
+  config.vm.network "private_network", ip: vars["vm_ip"]
+
+  # Mount the repo root so the generated .env.local lands next to package.json.
+  config.vm.synced_folder "../../", "/repo"
+
+  if Vagrant.has_plugin?("vagrant-disksize")
+    config.disksize.size = "#{vars["disk_gb"]}GB"
+  end
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name = "sunrise-devstack"
+    vb.memory = vars["vm_memory_mb"]
+    vb.cpus = vars["vm_cpus"]
+    # DevStack/Ceph are I/O heavy; give the VM a sane paravirt provider.
+    vb.customize ["modifyvm", :id, "--paravirtprovider", "kvm"]
+    vb.customize ["modifyvm", :id, "--nictype1", "virtio"]
+    vb.customize ["modifyvm", :id, "--nictype2", "virtio"]
+  end
+
+  # Run the playbooks inside the guest (no Ansible needed on the Mac).
+  config.vm.provision "ansible_local" do |ansible|
+    ansible.playbook = "ansible/site.yml"
+    ansible.provisioning_path = "/vagrant"
+    ansible.compatibility_mode = "2.0"
+    ansible.verbose = false
+  end
+end

@@ -1,0 +1,12 @@
+---
+- name: Provision Sunrise local DevStack backend
+  hosts: all
+  become: true
+  gather_facts: true
+  roles:
+    - common
+    - devstack
+    - keycloak
+    - keystone_federation
+    - rgw_sts        # Phase 2 (required): Ceph RGW + STS object storage
+    - sunrise_env

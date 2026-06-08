@@ -1,0 +1,98 @@
+---
+# Pull in the apt build first to satisfy runtime deps (libcjose0, etc.), then
+# overlay the upstream .deb which fixes the OAuth bearer-validation segfault.
+- name: Install mod_auth_openidc (apt, for dependencies)
+  ansible.builtin.apt:
+    name: libapache2-mod-auth-openidc
+    state: present
+    update_cache: true
+
+- name: Download upstream mod_auth_openidc (segfault-free, http JWKS support)
+  ansible.builtin.get_url:
+    url: "{{ mod_auth_openidc_deb_url }}"
+    dest: /tmp/mod_auth_openidc_upstream.deb
+    mode: "0644"
+
+- name: Install upstream mod_auth_openidc .deb
+  ansible.builtin.apt:
+    deb: /tmp/mod_auth_openidc_upstream.deb
+  notify: Reload apache
+
+- name: Enable the auth_openidc Apache module
+  ansible.builtin.command: /usr/sbin/a2enmod auth_openidc
+  args:
+    creates: /etc/apache2/mods-enabled/auth_openidc.load
+  notify: Reload apache
+
+- name: Deploy the Keystone OIDC Apache config
+  ansible.builtin.template:
+    src: keystone-oidc.conf.j2
+    dest: /etc/apache2/conf-available/keystone-oidc.conf
+    mode: "0644"
+  notify: Reload apache
+
+- name: Enable the Keystone OIDC Apache config
+  ansible.builtin.command: /usr/sbin/a2enconf keystone-oidc
+  args:
+    creates: /etc/apache2/conf-enabled/keystone-oidc.conf
+  notify: Reload apache
+
+- name: Copy the federation mapping rules
+  ansible.builtin.copy:
+    src: mapping.json
+    dest: /opt/stack/mapping.json
+    owner: stack
+    group: stack
+    mode: "0644"
+
+- name: Reload Apache now so the federation endpoint is ready
+  ansible.builtin.meta: flush_handlers
+
+# DevStack ships keystone.conf without an [auth] section (code defaults). Add one
+# that registers `openid` and omits `external` (see group_vars for the why), then
+# bounce Keystone. Idempotent: only appends if no [auth] section exists yet.
+- name: Configure Keystone [auth] methods for OIDC federation
+  become: true
+  ansible.builtin.shell: |
+    set -e
+    f=/etc/keystone/keystone.conf
+    if grep -q '^\[auth\]' "$f"; then echo unchanged; exit 0; fi
+    printf '\n[auth]\nmethods = {{ keystone_auth_methods }}\n' >> "$f"
+    systemctl restart devstack@keystone
+    echo changed
+  args:
+    executable: /bin/bash
+  register: ks_auth
+  changed_when: "'changed' in ks_auth.stdout"
+
+- name: Wait for Keystone to come back after the auth-methods change
+  ansible.builtin.uri:
+    url: "http://{{ vm_ip }}/identity/v3"
+    status_code: 200
+  register: ks_up
+  until: ks_up.status == 200
+  retries: 20
+  delay: 3
+
+- name: Create the federation project, group, IdP, mapping, and protocol
+  become: true
+  become_user: stack
+  ansible.builtin.shell: |
+    set -e
+    source /opt/stack/devstack/openrc admin admin >/dev/null 2>&1
+    openstack project show sunrise >/dev/null 2>&1 \
+      || openstack project create sunrise
+    openstack group show federated_users >/dev/null 2>&1 \
+      || openstack group create federated_users
+    openstack role add --group federated_users --project sunrise member || true
+    openstack identity provider show {{ realm }} >/dev/null 2>&1 \
+      || openstack identity provider create {{ realm }} \
+           --remote-id http://{{ vm_ip }}:{{ keycloak_port }}/realms/{{ realm }}
+    openstack mapping show {{ realm }}_mapping >/dev/null 2>&1 \
+      || openstack mapping create {{ realm }}_mapping --rules /opt/stack/mapping.json
+    openstack federation protocol show --identity-provider {{ realm }} openid >/dev/null 2>&1 \
+      || openstack federation protocol create openid \
+           --identity-provider {{ realm }} --mapping {{ realm }}_mapping
+  args:
+    executable: /bin/bash
+  changed_when: true

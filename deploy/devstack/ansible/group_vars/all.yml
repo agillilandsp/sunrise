@@ -1,0 +1,65 @@
+# Single source of truth for the local DevStack dev environment.
+# The Vagrantfile also reads this file (vm_ip / vm_memory_mb / vm_cpus / ubuntu_box).
+
+# --- VM / VirtualBox ---
+ubuntu_box: bento/ubuntu-22.04
+vm_ip: 192.168.56.10
+vm_memory_mb: 24576
+vm_cpus: 6
+disk_gb: 80
+
+# --- DevStack ---
+devstack_branch: stable/2025.1
+admin_password: secret
+database_password: secret
+rabbit_password: secret
+service_password: secret
+# Ceph release for devstack-plugin-ceph (squid = Ceph 19.x, stable).
+ceph_release: squid
+# Local working copy of devstack-plugin-ceph that the devstack role patches (fixes
+# the `ceph orch apply rgw` syntax) and DevStack consumes via file://.
+ceph_plugin_src: /opt/stack/devstack-plugin-ceph-src
+# RGW listen port (devstack-plugin-ceph). Keycloak uses a different port to avoid a clash.
+rgw_port: 8080
+
+# --- Keycloak ---
+keycloak_image: quay.io/keycloak/keycloak:26.2
+# In Keycloak 26.2 "Standard Token Exchange" (RFC 8693) is GA and enabled per-client
+# via the standard.token.exchange.enabled attribute (set in the realm export), so no
+# server feature flag is needed. Leave empty; only set extra --features here if your
+# image requires preview flags.
+keycloak_features: ""
+keycloak_port: 8081
+keycloak_admin_user: admin
+keycloak_admin_password: admin
+realm: atmosphere
+test_user: demo
+test_password: demo
+
+# --- OIDC clients ---
+sunrise_client_id: sunrise-server
+sunrise_client_secret: sunrise-dev-secret
+rgw_s3_client_id: rgw-client-public-browser
+
+# --- Keystone federation ---
+oidc_crypto_passphrase: openstack-dev-passphrase
+# Ubuntu 22.04 ships mod_auth_openidc 2.4.11, which SEGFAULTS when validating a
+# bearer token in OAuth resource-server mode (OpenSSL 3 bug). Install the upstream
+# build instead; it also lifts the https-only restriction on the JWKS URI so we can
+# point it at the plain-http local Keycloak.
+mod_auth_openidc_deb_url: https://github.com/OpenIDC/mod_auth_openidc/releases/download/v2.4.19.3/libapache2-mod-auth-openidc_2.4.19.3-1.jammy_amd64.deb
+# Keystone auth methods. We ADD `openid` (the federation protocol id; maps to the
+# Mapped plugin via the keystone.auth.openid entry point) and DROP `external`:
+# mod_auth_openidc sets REMOTE_USER, which otherwise makes Keystone's `external`
+# plugin resolve a *local* user and clash with the federated (ephemeral) user.
+keystone_auth_methods: password,token,oauth1,mapped,application_credential,openid
+
+# --- RGW STS (Phase 2) ---
+sts_role_name: AssumeRoleSunrise
+rgw_sts_key: "0123456789abcdef"   # exactly 16 hex chars
+# How to invoke ceph/radosgw-admin. devstack-plugin-ceph deploys via cephadm.
+# Override if `cephadm` is not on PATH for root in your build.
+ceph_cmd: "cephadm shell --"
+
+# --- Sunrise app (runs on the Mac host) ---
+session_secret: "dev-session-secret-change-me-0123456789abcd"

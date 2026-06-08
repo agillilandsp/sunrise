@@ -1,0 +1,29 @@
+---
+# The repo root is mounted at /repo by the Vagrantfile, so writing here places
+# .env.local right next to package.json on the Mac host. VirtualBox vboxsf mounts
+# don't show up in ansible_facts['mounts'], so detect it with a direct stat instead.
+- name: Check whether the repo is mounted at /repo
+  ansible.builtin.stat:
+    path: /repo/package.json
+  register: repo_mount
+
+- name: Generate Sunrise .env.local at the repo root
+  ansible.builtin.template:
+    src: env.local.j2
+    dest: /repo/.env.local
+    mode: "0644"
+  when: repo_mount.stat.exists
+
+- name: Also keep a copy inside the dev tooling dir
+  ansible.builtin.template:
+    src: env.local.j2
+    dest: /vagrant/generated.env.local
+    mode: "0644"
+
+- name: Show where the env file was written
+  ansible.builtin.debug:
+    msg: >-
+      Sunrise env written to the repo root as .env.local (and a copy at
+      deploy/devstack/generated.env.local). On the Mac run: pnpm install &&
+      pnpm dev -p 9990, then open http://localhost:9990 and log in with IdP id
+      '{{ realm }}' as user '{{ test_user }}'.

@@ -1,0 +1,30 @@
+[[local|localrc]]
+HOST_IP={{ vm_ip }}
+SERVICE_HOST={{ vm_ip }}
+ADMIN_PASSWORD={{ admin_password }}
+DATABASE_PASSWORD={{ database_password }}
+RABBIT_PASSWORD={{ rabbit_password }}
+SERVICE_PASSWORD={{ service_password }}
+
+# Tee all output to a logfile so failures are inspectable after the fact.
+LOGFILE=/opt/stack/logs/stack.sh.log
+LOGDAYS=2
+
+# No nested KVM on a VirtualBox guest under macOS -> use plain QEMU.
+LIBVIRT_TYPE=qemu
+
+# Tempest is OpenStack's integration test suite - not needed to run Sunrise, and its
+# venv builds against constraints/upper/master (flaky on Python 3.10). Disable it.
+disable_service tempest
+
+# Object storage: Ceph RGW (S3) instead of Swift. Swift and RGW cannot coexist.
+disable_service s-proxy s-object s-container s-account
+# Use a locally-patched copy of devstack-plugin-ceph. Every upstream branch (incl.
+# master) hardcodes `ceph orch apply rgw default default default default`, but current
+# cephadm (squid 19.2.4 / tentacle 20.x) rejects those positional realm/zone args.
+# The devstack role clones the plugin to the path below and commits the corrected
+# command; pointing enable_plugin at it via file:// makes DevStack check out the patch.
+enable_plugin devstack-plugin-ceph file://{{ ceph_plugin_src }} {{ devstack_branch }}
+CEPH_RELEASE={{ ceph_release }}
+ENABLE_CEPH_RGW=True
+RGW_PORT={{ rgw_port }}

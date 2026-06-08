@@ -1,0 +1,37 @@
+---
+- name: Create Keycloak import directory
+  ansible.builtin.file:
+    path: /opt/keycloak-import
+    state: directory
+    mode: "0755"
+
+- name: Render the atmosphere realm export
+  ansible.builtin.template:
+    src: atmosphere-realm.json.j2
+    dest: /opt/keycloak-import/atmosphere-realm.json
+    mode: "0644"
+
+- name: Run the Keycloak container (dev mode, import realm)
+  ansible.builtin.shell: |
+    docker rm -f keycloak >/dev/null 2>&1 || true
+    docker run -d --name keycloak --restart unless-stopped \
+      -p {{ vm_ip }}:{{ keycloak_port }}:8080 \
+      -e KC_BOOTSTRAP_ADMIN_USERNAME={{ keycloak_admin_user }} \
+      -e KC_BOOTSTRAP_ADMIN_PASSWORD={{ keycloak_admin_password }} \
+      -e KC_HOSTNAME=http://{{ vm_ip }}:{{ keycloak_port }} \
+      -e KC_HOSTNAME_STRICT=false \
+      -e KC_HTTP_ENABLED=true \
+      -v /opt/keycloak-import:/opt/keycloak/data/import \
+      {{ keycloak_image }} start-dev --import-realm{{ (' --features=' + keycloak_features) if (keycloak_features | default('') | trim | length > 0) else '' }}
+  args:
+    executable: /bin/bash
+  changed_when: true
+
+- name: Wait for the Keycloak realm to be available
+  ansible.builtin.uri:
+    url: "http://{{ vm_ip }}:{{ keycloak_port }}/realms/{{ realm }}/.well-known/openid-configuration"
+    status_code: 200
+  register: kc_ready
+  until: kc_ready.status == 200
+  retries: 30
+  delay: 10

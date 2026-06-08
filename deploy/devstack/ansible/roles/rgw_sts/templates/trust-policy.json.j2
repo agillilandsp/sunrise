@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["sts:AssumeRoleWithWebIdentity"],
+      "Principal": {
+        "Federated": ["arn:aws:iam:::oidc-provider/{{ vm_ip }}:{{ keycloak_port }}/realms/{{ realm }}"]
+      },
+      "Condition": {
+        "StringEquals": {
+          "{{ vm_ip }}:{{ keycloak_port }}/realms/{{ realm }}:aud": [
+            "account",
+            "{{ rgw_s3_client_id }}"
+          ]
+        }
+      }
+    }
+  ]
+}

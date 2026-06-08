@@ -1,0 +1,54 @@
+---
+- name: Install base packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    name:
+      - acl
+      - git
+      - curl
+      - jq
+      - openssl
+      - ca-certificates
+      - python3
+      - python3-pip
+      - docker.io
+      - awscli
+    state: present
+
+- name: Ensure docker is running
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: Create the 'stack' user for DevStack
+  ansible.builtin.user:
+    name: stack
+    shell: /bin/bash
+    home: /opt/stack
+    create_home: true
+
+- name: Ensure /opt/stack is world-executable (DevStack requirement)
+  ansible.builtin.file:
+    path: /opt/stack
+    state: directory
+    owner: stack
+    group: stack
+    mode: "0755"
+
+- name: Grant passwordless sudo to 'stack'
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/stack
+    content: "stack ALL=(ALL) NOPASSWD: ALL\n"
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Add stack and vagrant users to the docker group
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: docker
+    append: true
+  loop:
+    - stack
+    - vagrant
